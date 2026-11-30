@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Airmed</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #111111; --muted: #5c5c5c; --line: #d6d6d6; --soft: #f2f2f2;
+    --btn: #111111; --btn-fg: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111111; --fg: #f2f2f2; --muted: #a8a8a8; --line: #3a3a3a; --soft: #1d1d1d;
+            --btn: #f2f2f2; --btn-fg: #111111; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 520px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 22px; margin: 4px 0 2px; }
+  .sub { color: var(--muted); margin: 0 0 14px; font-size: 14px; }
+  .viewer { position: relative; width: 100%; aspect-ratio: 3 / 4; background: #000;
+            border-radius: 14px; overflow: hidden; }
+  video, #still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #still { display: none; }
+  .guide { position: absolute; left: 50%; top: 50%; width: 72%; aspect-ratio: 1;
+           transform: translate(-50%, -50%); border: 2px dashed rgba(255,255,255,.9);
+           border-radius: 12px; box-shadow: 0 0 0 9999px rgba(0,0,0,.35); pointer-events: none; }
+  .hint { position: absolute; left: 0; right: 0; bottom: 10px; text-align: center; color: #fff;
+          font-size: 13px; text-shadow: 0 1px 2px #000; }
+  .row { display: flex; gap: 10px; margin-top: 12px; }
+  button, .file { flex: 1; appearance: none; border: 1px solid var(--btn); background: var(--btn);
+                  color: var(--btn-fg); font: inherit; font-weight: 600; padding: 12px; border-radius: 10px;
+                  cursor: pointer; text-align: center; }
+  .file { background: transparent; color: var(--fg); }
+  button:disabled { opacity: .45; cursor: default; }
+  .file input { display: none; }
+  .samples button { background: transparent; color: var(--fg); border-color: var(--line); font-weight: 500;
+                    font-size: 13px; padding: 8px 4px; }
+  .truth { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+  #status { margin-top: 12px; color: var(--muted); font-size: 14px; min-height: 20px; }
+  .card { margin-top: 14px; border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: none; }
+  .verdict { font-size: 20px; font-weight: 700; margin: 0 0 2px; }
+  .conf { color: var(--muted); font-size: 14px; margin: 0 0 10px; }
+  .advice { margin: 0 0 10px; }
+  .bars { margin-top: 8px; }
+  .bar { display: grid; grid-template-columns: 1fr 52px; gap: 8px; align-items: center; font-size: 13px; margin: 6px 0; }
+  .track { grid-column: 1 / -1; height: 6px; background: var(--soft); border-radius: 3px; overflow: hidden; }
+  .fill { height: 100%; background: var(--fg); }
+  .note { color: var(--muted); font-size: 12px; margin-top: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Airmed</h1>
+  <p class="sub">Plant disease scanner for tomato, pepper, potato, squash and strawberry leaves.</p>
+
+  <div class="viewer">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="still"></canvas>
+    <div class="guide"></div>
+    <div class="hint" id="hint">Fill the square with one leaf, in good light</div>
+  </div>
+
+  <div class="row">
+    <button id="scan" disabled>Scan leaf</button>
+    <label class="file">Take photo<input id="capture" type="file" accept="image/*" capture="environment"></label>
+    <label class="file">Upload photo<input id="upload" type="file" accept="image/*"></label>
+  </div>
+  <div class="row samples">
+    <button class="sample" data-src="samples/sample1.jpg" data-truth="tomato_early_blight" data-kind="lab photo">Sample 1</button>
+    <button class="sample" data-src="samples/sample2.jpg" data-truth="squash_powdery_mildew" data-kind="lab photo">Sample 2</button>
+    <button class="sample" data-src="samples/sample3.jpg" data-truth="tomato_late_blight" data-kind="garden photo">Sample 3</button>
+    <button class="sample" data-src="samples/sample4.jpg" data-truth="squash_powdery_mildew" data-kind="garden photo">Sample 4</button>
+  </div>
+  <div id="status">Loading model…</div>
+
+  <section class="card" id="result">
+    <p class="verdict" id="verdict"></p>
+    <p class="conf" id="conf"></p>
+    <p class="advice" id="advice"></p>
+    <div class="bars" id="bars"></div>
+    <p class="truth" id="truth"></p>
+  </section>
+
+  <p class="note">A study aid from a student AI project, not a diagnosis. For a serious or spreading problem,
+    contact your local cooperative extension office.</p>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-core@4.22.0/dist/tf-core.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-cpu@4.22.0/dist/tf-backend-cpu.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-tflite@0.0.1-alpha.10/dist/tf-tflite.min.js"></script>
+<script>
+const MODEL_URL = "plant_mobilenetv2.tflite";
+const LABELS_URL = "labels.json";
+const UNSURE_BELOW = 0.60;   // below this confidence the app says "unsure" instead of naming a disease
+const GUIDE_FRACTION = 0.72; // must match the .guide width in the CSS
+
+const NAMES = {
+  pepper_bacterial_spot: "Pepper: bacterial spot", pepper_healthy: "Pepper: healthy",
+  potato_early_blight: "Potato: early blight", potato_late_blight: "Potato: late blight", potato_healthy: "Potato: healthy",
+  squash_powdery_mildew: "Squash: powdery mildew",
+  strawberry_leaf_scorch: "Strawberry: leaf scorch", strawberry_healthy: "Strawberry: healthy",
+  tomato_bacterial_spot: "Tomato: bacterial spot", tomato_early_blight: "Tomato: early blight",
+  tomato_late_blight: "Tomato: late blight", tomato_leaf_mold: "Tomato: leaf mold",
+  tomato_septoria_leaf_spot: "Tomato: Septoria leaf spot", tomato_spider_mites: "Tomato: spider mites",
+  tomato_target_spot: "Tomato: target spot", tomato_yellow_leaf_curl_virus: "Tomato: yellow leaf curl virus",
+  tomato_mosaic_virus: "Tomato: mosaic virus", tomato_healthy: "Tomato: healthy",
+};
+
+const HEALTHY = "No sign of disease. Keep watering at the base of the plant and check again in a week.";
+const ADVICE = {
+  pepper_bacterial_spot: "Remove spotted leaves, water at the base instead of overhead, and avoid working with wet plants. A copper spray can slow the spread. Plant somewhere else next year.",
+  pepper_healthy: HEALTHY, potato_healthy: HEALTHY, strawberry_healthy: HEALTHY, tomato_healthy: HEALTHY,
+  potato_early_blight: "Remove the worst lower leaves and mulch the soil to stop splashing. Water at the base. A copper or chlorothalonil fungicide helps if it keeps spreading. Rotate potatoes and tomatoes to a new spot next year.",
+  potato_late_blight: "Serious and fast-spreading. Pull and bag infected plants (don't compost them) and check nearby tomatoes and potatoes. Consider contacting your extension office, since it spreads between gardens.",
+  squash_powdery_mildew: "Cut off the worst leaves and give plants more airflow. Potassium bicarbonate, sulfur or neem oil sprays can keep it in check.",
+  strawberry_leaf_scorch: "Remove infected leaves, avoid overhead watering and clear old leaves after harvest. Renew very old beds with fresh plants.",
+  tomato_bacterial_spot: "Remove spotted leaves, water at the base and avoid handling wet plants. A copper spray can slow the spread. Don't save seeds from infected plants.",
+  tomato_early_blight: "Remove infected lower leaves, mulch the soil and water at the base. A copper or chlorothalonil fungicide helps if it spreads. Rotate tomatoes to a new spot next year.",
+  tomato_late_blight: "Serious and fast-spreading. Pull and bag infected plants (don't compost them) and check nearby tomatoes and potatoes. Consider contacting your extension office.",
+  tomato_leaf_mold: "Usually caused by humid, still air. Prune for airflow, remove affected leaves and avoid wetting the foliage.",
+  tomato_septoria_leaf_spot: "Remove spotted lower leaves, mulch the soil and water at the base. A copper or chlorothalonil fungicide slows it down.",
+  tomato_spider_mites: "A pest, not a disease. Spray the undersides of leaves with water, then use insecticidal soap or horticultural oil if they return.",
+  tomato_target_spot: "Remove affected leaves, improve airflow and water at the base. A copper fungicide can help if it spreads.",
+  tomato_yellow_leaf_curl_virus: "A virus spread by whiteflies, with no cure. Remove infected plants, control whiteflies with sticky traps or insecticidal soap, and choose resistant varieties next time.",
+  tomato_mosaic_virus: "A virus with no cure. Remove infected plants, wash your hands and tools, and choose resistant varieties next time.",
+};
+
+const $ = id => document.getElementById(id);
+const video = $("video"), still = $("still"), statusEl = $("status");
+let model = null, labels = null, size = 160, stream = null;
+
+function setStatus(t) { statusEl.textContent = t; }
+
+async function loadModel() {
+  try {
+    // "no-cache" makes the browser check for a newer model file instead of reusing an old copy
+    const meta = await fetch(LABELS_URL, { cache: "no-cache" }).then(r => r.json());
+    labels = meta.labels || meta;
+    size = meta.image_size || 160;
+    tflite.setWasmPath("https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-tflite@0.0.1-alpha.10/wasm/");
+    const buffer = await fetch(MODEL_URL, { cache: "no-cache" }).then(r => r.arrayBuffer());
+    model = await tflite.loadTFLiteModel(buffer);
+    setStatus("Ready. Point the camera at one leaf, or upload a photo.");
+    $("scan").disabled = !stream;
+  } catch (e) {
+    setStatus("The model could not load: " + e.message);
+  }
+}
+
+async function startCamera() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } }, audio: false });
+    video.srcObject = stream;
+    await video.play();
+    $("scan").disabled = !model;
+  } catch (e) {
+    $("hint").textContent = "Live camera unavailable here. Use Take photo or Upload photo.";
+  }
+}
+
+// Crop the square under the on-screen guide and resize it to the model's input size.
+function cropToCanvas(src, srcW, srcH, viewW, viewH) {
+  // The source is shown with object-fit: cover, so work out which part of it is visible.
+  const scale = Math.max(viewW / srcW, viewH / srcH);
+  const guideSide = (viewW * GUIDE_FRACTION) / scale; // the guide square, in source pixels
+  const s = Math.min(guideSide, srcW, srcH);
+  const sx = (srcW - s) / 2, sy = (srcH - s) / 2;
+  const c = document.createElement("canvas");
+  c.width = size; c.height = size;
+  c.getContext("2d").drawImage(src, sx, sy, s, s, 0, 0, size, size);
+  return c;
+}
+
+function classify(canvas) {
+  const probs = tf.tidy(() => {
+    // raw 0-255 pixels, shape [1, size, size, 3]: the model rescales them itself
+    const x = tf.expandDims(tf.cast(tf.browser.fromPixels(canvas), "float32"), 0);
+    let out = model.predict(x);
+    if (!(out instanceof tf.Tensor)) out = Object.values(out)[0];
+    return out.dataSync();
+  });
+  return Array.from(probs).map((p, i) => ({ label: labels[i], p })).sort((a, b) => b.p - a.p);
+}
+
+function show(ranked) {
+  const top = ranked[0];
+  const unsure = top.p < UNSURE_BELOW;
+  $("verdict").textContent = unsure ? "Unsure" : NAMES[top.label];
+  $("conf").textContent = unsure
+    ? `Best guess ${NAMES[top.label]} at ${(top.p * 100).toFixed(0)}% confidence. That's too low to act on.`
+    : `${(top.p * 100).toFixed(0)}% confidence`;
+  $("advice").textContent = unsure
+    ? "Try again closer, in daylight, with one leaf filling the square. This app only knows tomato, pepper, potato, squash and strawberry leaves."
+    : ADVICE[top.label];
+  $("bars").innerHTML = ranked.slice(0, 3).map(r => `
+    <div class="bar"><span>${NAMES[r.label]}</span><span style="text-align:right">${(r.p * 100).toFixed(1)}%</span>
+      <div class="track"><div class="fill" style="width:${(r.p * 100).toFixed(1)}%"></div></div></div>`).join("");
+  $("result").style.display = "block";
+}
+
+$("scan").addEventListener("click", () => {
+  if (!model || !video.videoWidth) return;
+  const box = video.getBoundingClientRect();
+  const c = cropToCanvas(video, video.videoWidth, video.videoHeight, box.width, box.height);
+  still.style.display = "none";
+  show(classify(c));
+  $("truth").textContent = "";
+});
+
+// A still photo is shown in the viewer, and the part inside the square is scanned.
+function scanStill(img, truth) {
+  const box = still.getBoundingClientRect();
+  still.width = img.width; still.height = img.height;
+  still.getContext("2d").drawImage(img, 0, 0);
+  still.style.display = "block";
+  const c = cropToCanvas(img, img.width, img.height, box.width, box.height);
+  show(classify(c));
+  $("truth").textContent = truth || "";
+}
+
+// "Take photo" opens the phone's camera app; "Upload photo" picks an existing picture
+for (const id of ["capture", "upload"]) {
+  $(id).addEventListener("change", async ev => {
+    const f = ev.target.files[0];
+    if (!f || !model) return;
+    scanStill(await createImageBitmap(f), "");
+    ev.target.value = "";
+  });
+}
+
+document.querySelectorAll(".sample").forEach(b => b.addEventListener("click", async () => {
+  if (!model) return;
+  const blob = await fetch(b.dataset.src).then(r => r.blob());
+  scanStill(await createImageBitmap(blob), `Sample (${b.dataset.kind}). True answer: ${NAMES[b.dataset.truth]}.`);
+}));
+
+startCamera();
+loadModel();
+</script>
+</body>
+</html>
