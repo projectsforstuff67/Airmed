@@ -260,10 +260,11 @@ $("scan").addEventListener("click", () => {
 
 // A still photo is shown in the viewer, and the part inside the frame is scanned.
 function scanStill(img, truth) {
-  still.width = img.width; still.height = img.height;
-  still.getContext("2d").drawImage(img, 0, 0);
+  const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+  still.width = w; still.height = h;
+  still.getContext("2d").drawImage(img, 0, 0, w, h);
   still.style.display = "block";
-  show(classify(cropToCanvas(img, img.width, img.height)), truth);
+  show(classify(cropToCanvas(img, w, h)), truth);
 }
 
 for (const id of ["capture", "upload"]) {
@@ -275,10 +276,24 @@ for (const id of ["capture", "upload"]) {
   });
 }
 
+// Load a picture with a plain <img>, which works in every phone browser
+function loadImage(src) {
+  return new Promise((ok, fail) => {
+    const im = new Image();
+    im.onload = () => ok(im);
+    im.onerror = () => fail(new Error("could not load " + src));
+    im.src = src;
+  });
+}
+
 document.querySelectorAll(".sample").forEach(b => b.addEventListener("click", async () => {
-  if (!model) return;
-  const blob = await fetch(b.dataset.src).then(r => r.blob());
-  scanStill(await createImageBitmap(blob), `Sample ${b.textContent} (${b.dataset.kind}). True answer: ${NAMES[b.dataset.truth]}.`);
+  if (!model) { $("hint").textContent = "Still loading the model, try again in a moment"; return; }
+  try {
+    const im = await loadImage(b.dataset.src);
+    scanStill(im, `Sample ${b.textContent} (${b.dataset.kind}). True answer: ${NAMES[b.dataset.truth]}.`);
+  } catch (e) {
+    $("hint").textContent = "Sample photo not found. Check that the samples folder was uploaded next to index.html.";
+  }
 }));
 
 // Tapping the live view again after a photo returns to the camera
